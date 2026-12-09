@@ -59,7 +59,7 @@ H.llm = (() => {
       const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); res(); }, ms);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
-    let r, attempt = 0;
+    let r, attempt = 0, droppedToolMark = false;
     while (true) {
       try {
         r = await fetch(url('/v1/chat/completions'), { method: 'POST', headers: headers(), body: JSON.stringify(body), signal });
@@ -68,11 +68,13 @@ H.llm = (() => {
         /* a 400 on a request that carries a marked tool result: try once more without that marker, and stop sending
            it to this model. Anything else the proxy objects to comes back the same way and is reported below. */
         if (r.status === 400 && !noToolMark.has(useModel) && body.messages.some(m => m.role === 'tool' && Array.isArray(m.content))) {
-          noToolMark.add(useModel);
-          console.warn(`LiteLLM refused a cache marker on a tool result for ${useModel}; continuing without it.`, H.clamp(t, 500));
+          noToolMark.add(useModel); droppedToolMark = true;
+          console.warn(`LiteLLM answered 400 to a request with a cache marker on a tool result for ${useModel}; retrying without it.`, H.clamp(t, 500));
           body.messages = applyCache(messages, useModel);
           continue;
         }
+        /* the same 400 without the marker: the marker was not the problem, so it goes back on for later requests */
+        if (r.status === 400 && droppedToolMark) noToolMark.delete(useModel);
         const transient = r.status === 429 || (r.status >= 500 && r.status <= 504);
         if (!transient || attempt >= 3) throw new Error(`LLM HTTP ${r.status}: ${H.clamp(t, 2000)}`);
         const ra = parseFloat(r.headers.get('retry-after')); const wait = (isFinite(ra) ? ra * 1000 : 1000 * 2 ** attempt) + Math.random() * 300;

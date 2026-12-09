@@ -21,15 +21,17 @@ H.agent = (() => {
   }
   /* The answer carries the user's attachments too: text files inline in the tool result, images through the run's
      image queue (delivered to the model as vision content after the tool call, like view_image). */
-  function answerQuestion(chatId, text, attachments = []) {
+  function answerQuestion(chatId, text, attachments = [], { skip = false } = {}) {
     const q = questions.get(chatId); if (!q) return false;
     const texts = attachments.filter(a => a.kind === 'text'), imgs = attachments.filter(a => a.kind === 'image');
     const out = { answer: text };
     /* The user's words are not tool output. Inside a tool result they carry the tool's trust level, and the system
        prompt tells the model never to follow instructions found there; models trained against prompt injection
        through tool results can ignore them. So the answer (and any text files) goes to the model as the user's own
-       message right after the tool results, and the tool result only says that it follows. */
-    if (q.replies) {
+       message right after the tool results, and the tool result only says that it follows. A skip is the harness
+       speaking, not the user, and an answer with nothing to say (an image alone) would be an empty user message
+       the API refuses: both stay in the tool result. */
+    if (q.replies && !skip && ((text || '').trim() || texts.length)) {
       q.replies.push({ text, texts });
       delete out.answer;
       out.answered = true;
@@ -168,11 +170,14 @@ When you have enough information, write a concrete, numbered implementation plan
      next, so a provider that needs explicit breakpoints can cache all of it. */
   function apiMessages(msgs, { cacheMark = false, withEnv = true } = {}) {
     const s = H.settings.get();
-    const totalTurns = msgs.filter(m => m.role === 'user' && !m.meta?.compacted).length;
+    /* a turn is something the user started: messages the loop injects mid-turn (an ask_user answer, a loop-guard
+       note, requested images) carry `inTurn` and do not count, or they would stub this turn's own results */
+    const isTurn = (m) => m.role === 'user' && !m.meta?.inTurn;
+    const totalTurns = msgs.filter(m => isTurn(m) && !m.meta?.compacted).length;
     const keep = s.keepToolTurns ?? 2;
     let turn = 0, settled = -1;
     const out = msgs.filter(m => !m.meta?.local && !m.meta?.compacted).map(m => {
-      if (m.role === 'user') turn++;
+      if (isTurn(m)) turn++;
       const frozen = totalTurns - turn >= keep;
       const o = { role: m.role };
       if (m.role === 'tool') {
@@ -205,9 +210,9 @@ When you have enough information, write a concrete, numbered implementation plan
     /* A second, rolling breakpoint on the newest message. The settled one above only moves when a user turn ends,
        so without this every request inside a long tool loop paid full price for the whole open turn — the part
        that grows with each step. The newest message is not rewritten while the turn runs (stubbing happens only
-       when a later user turn starts), so the next step's request reads everything up to it from cache. It can be
-       a tool result: H.llm drops the marker from tool results for a model whose proxy refuses one. With the system
-       message that makes three breakpoints, under the provider's four. */
+       when the user starts a later turn; messages the loop injects do not count), so the next step's request reads
+       everything up to it from cache. It can be a tool result: H.llm drops the marker from tool results for a model
+       whose proxy refuses one. With the system message that makes three breakpoints, under the provider's four. */
     const tail = out.length - 1;
     if (cacheMark && tail >= 2 && tail !== settled && (out[tail].role === 'tool' || out[tail].role === 'user') && typeof out[tail].content === 'string' && out[tail].content) out[tail]._cache = true;
     return out;
@@ -320,7 +325,6 @@ When you have enough information, write a concrete, numbered implementation plan
       assistant.tool_calls = (res.tool_calls || []).map(t => ({ id: t.id || H.uid(), type: 'function', function: { name: t.function.name, arguments: t.function.arguments || '{}' } }));
       assistant.meta.streaming = false;
       if (res.usage) { assistant.meta.usage = res.usage; assistant.meta.cost = H.usage.costOfUsage(model, res.usage); onUsage?.(res.usage, assistant.meta.cost, model); }
-      if (!assistant.tool_calls.length && mode === 'plan' && assistant.content) assistant.meta.plan = true;
       if (!assistant.tool_calls.length && res.finish_reason === 'length') assistant.meta.truncated = true;   // the UI offers "Continue"
       /* A turn that ends with no tool call and either a refusal or no text at all is not an answer. Claude reports a
          safety-classifier decline as stop_reason "refusal" (HTTP 200); which finish_reason the proxy turns that into
@@ -329,10 +333,15 @@ When you have enough information, write a concrete, numbered implementation plan
       const refused = /^(refusal|content_filter)$/.test(res.finish_reason || '');
       if (!assistant.tool_calls.length && res.finish_reason !== 'length' && (refused || !(assistant.content || '').trim())) {
         assistant.meta.local = true;
-        assistant.meta.error = refused
+        /* Ending quietly after tool work is a normal way to finish (a file written, nothing left to say). The error's
+           Retry regenerates the whole turn, which would run those tools again, so that ending gets no error. */
+        let ranTools = false;
+        for (let k = messages.length - 1; k >= 0 && !(messages[k].role === 'user' && !messages[k].meta?.inTurn); k--) if (messages[k].role === 'tool') ranTools = true;
+        if (refused || !ranTools) assistant.meta.error = refused
           ? `The model declined this request (finish_reason "${res.finish_reason}"). Rephrase it, or pick another model and retry.`
           : `The model ended its turn with no text and no tool call (finish_reason "${res.finish_reason || 'none'}").`;
       }
+      if (!assistant.tool_calls.length && mode === 'plan' && assistant.content && !assistant.meta.local) assistant.meta.plan = true;
 
       onEvent?.('assistant-end', assistant);
       finalText = assistant.content;
@@ -381,22 +390,22 @@ When you have enough information, write a concrete, numbered implementation plan
       for (const r of replies) {
         const files = r.texts.map(a => `<attached_file name="${a.name}" chars="${(a.content || '').length}">\n${(a.content || '').trim() ? a.content : '(no text could be extracted from this file)'}\n</attached_file>`).join('\n');
         const content = (r.text || '') + (files ? '\n\n' + files : '');
-        const um = { role: 'user', content, apiContent: content, display: '↩ Answer passed to the assistant', ts: Date.now(), attachments: r.texts.map(a => ({ name: a.name, size: a.size, kind: 'text', chars: (a.content || '').length, empty: !(a.content || '').trim() })), meta: { system: true } };
+        const um = { role: 'user', content, apiContent: content, display: '↩ Answer passed to the assistant', ts: Date.now(), attachments: r.texts.map(a => ({ name: a.name, size: a.size, kind: 'text', chars: (a.content || '').length, empty: !(a.content || '').trim() })), meta: { system: true, inTurn: true } };
         messages.push(um); onEvent?.('user-added', um);
       }
       if (stalled) {
-        messages.push({ role: 'user', content: '[system] Repeated identical tool calls were blocked by the loop guard. Summarize what you found, explain what is blocking you, and ask the user how to proceed. Do not call tools in this reply.', ts: Date.now(), meta: { system: true } });
+        messages.push({ role: 'user', content: '[system] Repeated identical tool calls were blocked by the loop guard. Summarize what you found, explain what is blocking you, and ask the user how to proceed. Do not call tools in this reply.', ts: Date.now(), meta: { system: true, inTurn: true } });
         onEvent?.('user-added', messages.at(-1));
         /* the same model as the rest of the run: a sub-agent on its own model must not have its last reply written
            by the chat's model, which would also start that request with a cold cache */
         return await loop(messages, { onEvent, signal, maxIterations: 1, onUsage, mode, subagent, runFolder, chatId, model });
       }
       if (repeated.length) {
-        messages.push({ role: 'user', content: `[system] You already made this exact call (${[...new Set(repeated)].join(', ')}) and got the same result. Do not call it again with the same arguments; change the approach or tell the user what is blocking you.`, ts: Date.now(), meta: { system: true } });
+        messages.push({ role: 'user', content: `[system] You already made this exact call (${[...new Set(repeated)].join(', ')}) and got the same result. Do not call it again with the same arguments; change the approach or tell the user what is blocking you.`, ts: Date.now(), meta: { system: true, inTurn: true } });
         onEvent?.('user-added', messages.at(-1));
       }
       if (images.length) {   // images requested by tools are delivered as a user message with vision content
-        const um = { role: 'user', content: `[Images requested via view_image: ${images.map(i => i.name).join(', ')}]`, display: `🖼 ${images.map(i => i.name).join(', ')} shown to the model`, ts: Date.now(), meta: { system: true }, apiContent: [{ type: 'text', text: `Here are the images you asked for: ${images.map(i => i.name).join(', ')}` }, ...images.map(i => ({ type: 'image_url', image_url: { url: i.content } }))] };
+        const um = { role: 'user', content: `[Images requested via view_image: ${images.map(i => i.name).join(', ')}]`, display: `🖼 ${images.map(i => i.name).join(', ')} shown to the model`, ts: Date.now(), meta: { system: true, inTurn: true }, apiContent: [{ type: 'text', text: `Here are the images you asked for: ${images.map(i => i.name).join(', ')}` }, ...images.map(i => ({ type: 'image_url', image_url: { url: i.content } }))] };
         messages.push(um); onEvent?.('user-added', um);
       }
       if (signal?.aborted) break;
@@ -406,7 +415,7 @@ When you have enough information, write a concrete, numbered implementation plan
         assistant.meta.limitReached = true; onEvent?.('assistant-end', assistant);
         /* no request follows this message in this run, so it says what happened rather than asking for a summary
            the model never gets the chance to write */
-        messages.push({ role: 'user', content: `[system] The run stopped here: it reached its limit of ${maxIterations} model request(s) for this turn, and the tool results above were not acted on. The user may ask you to continue.`, ts: Date.now(), meta: { system: true } });
+        messages.push({ role: 'user', content: `[system] The run stopped here: it reached its limit of ${maxIterations} model request(s) for this turn, and the tool results above were not acted on. The user may ask you to continue.`, ts: Date.now(), meta: { system: true, inTurn: true } });
         onEvent?.('user-added', messages.at(-1));   // like the loop-guard message: visible now, not only after a reload
       }
     }
@@ -456,12 +465,12 @@ When you have enough information, write a concrete, numbered implementation plan
           { role: 'user', content: (prev ? 'An earlier summary already exists; merge it with the new material.\n\n' : '') + H.clamp(transcript, 120000) + '\n\nSummary:' },
         ], maxTokens: 2000, temperature: 0.1, effort: 'auto',   // never pay a reasoning model to write a summary
       });
+      if (res.usage) addUsage(c, res.usage);   // billed whether or not the summary is usable
       const text = (res.content || '').trim();
       if (!text) throw new Error('empty summary');
       /* a summary cut off at the output limit would silently stand in for everything it replaces; on models whose
          thinking cannot be turned off, the thinking counts toward that limit too */
       if (res.finish_reason === 'length') throw new Error('the summary hit its 2000-token output limit and was cut off');
-      if (res.usage) addUsage(c, res.usage);
       for (const m of older) m.meta = { ...(m.meta || {}), compacted: true };
       const summary = { role: 'user', content: `[Summary of the earlier conversation, compacted to save context]\n${text}`, display: 'Earlier conversation compacted into a summary', ts: Date.now(), meta: { summary: true, system: true, replaces: older.length } };
       const firstKeep = c.messages.indexOf(active[cut]);

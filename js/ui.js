@@ -438,7 +438,7 @@ H.ui = (() => {
       el('div', { class: 'ask-q' }, [H.icon('bolt'), el('b', {}, ['The assistant asks: ']), q.text]),
       q.choices.length ? el('div', { class: 'row gap wrap', style: 'margin:8px 0' }, q.choices.map(c => el('button', { class: 'btn sm', onclick: () => H.agent.answerQuestion(chatId, c) }, [c]))) : null,
       input,
-      el('div', { class: 'row gap', style: 'margin-top:6px' }, [el('button', { class: 'btn sm primary', onclick: send }, ['Answer']), el('button', { class: 'btn sm ghost', onclick: () => H.agent.answerQuestion(chatId, '(The user chose not to answer. Proceed with your best judgement or explain what you need.)') }, ['Skip'])]),
+      el('div', { class: 'row gap', style: 'margin-top:6px' }, [el('button', { class: 'btn sm primary', onclick: send }, ['Answer']), el('button', { class: 'btn sm ghost', onclick: () => H.agent.answerQuestion(chatId, '(The user chose not to answer. Proceed with your best judgement or explain what you need.)', [], { skip: true }) }, ['Skip'])]),
     ]);
   }
   /* The task list, drawn the same way wherever it appears: in the tool card that changed it and in the strip

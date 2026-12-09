@@ -1,7 +1,7 @@
 /* Minimal OpenAI-compatible mock for testing the harness without a real LiteLLM.
    Behaviour: if the last message is a user message containing "calc", it emits a tool call to `calculate`;
    if it contains "ask", it calls fs_write (to exercise the permission prompt); "steps" produces a task_list,
-   "fanout" three sub-agents at once, "empty" a reply with nothing in it, "refuse" a content_filter stop, and
+   "fanout" three sub-agents at once, "empty" a reply with nothing in it, "refuse" a content_filter stop, "silent" (with "calc") an empty ending after a tool call, and
    "strictproxy" makes it refuse tool results sent as a list of parts; otherwise it streams a text reply that
    echoes tool results.
    Every request is logged with the things that are hard to see from the browser: which model, what reasoning
@@ -124,6 +124,8 @@ http.createServer((req, res) => {
         chunk({}, 'stop'); send(res, { id, choices: [], usage: { prompt_tokens: 123, completion_tokens: 210 } }); res.write('data: [DONE]\n\n'); res.end();
       })();
       return;
+    } else if (last.role === 'tool' && /silent/i.test(said([...msgs].reverse().find(m => m.role === 'user') || {}))) {
+      chunk({}, 'stop');   // "silent": the tool work is done and the model says nothing more
     } else if (last.role === 'tool') {
       const body = Array.isArray(last.content) ? last.content.map(p => p.text || '').join('') : last.content;   // a cache-marked result arrives as a list of parts
       const text = `Tool **${last.tool_call_id}** returned:\n\n\`\`\`json\n${body}\n\`\`\`\n\nDone.`;
