@@ -1,7 +1,9 @@
 /* Minimal OpenAI-compatible mock for testing the harness without a real LiteLLM.
    Behaviour: if the last message is a user message containing "calc", it emits a tool call to `calculate`;
    if it contains "ask", it calls fs_write (to exercise the permission prompt); "steps" produces a task_list,
-   "fanout" three sub-agents at once; otherwise it streams a text reply that echoes tool results.
+   "fanout" three sub-agents at once, "empty" a reply with nothing in it, "refuse" a content_filter stop, "silent" (with "calc") an empty ending after a tool call, and
+   "strictproxy" makes it refuse tool results sent as a list of parts; otherwise it streams a text reply that
+   echoes tool results.
    Every request is logged with the things that are hard to see from the browser: which model, what reasoning
    effort was asked for, where the cache breakpoints landed, and how long the stable prefix is. */
 const http = require('http');
@@ -53,6 +55,13 @@ http.createServer((req, res) => {
     global.__flaky = global.__flaky || new Set();
     const flakyKey = msgs.filter(m => m.role === 'user').map(said).join('|');
     if (/flaky/i.test(flakyKey) && !global.__flaky.has(flakyKey)) { global.__flaky.add(flakyKey); res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' }); return res.end('{"error":"temporarily overloaded"}'); }
+    /* a proxy that only takes tool results as plain strings: "strictproxy" anywhere in the chat turns it on */
+    if (/strictproxy/i.test(flakyKey) && msgs.some(m => m.role === 'tool' && Array.isArray(m.content))) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end('{"error":{"message":"tool message content must be a string"}}'); }
+    /* a turn that ends with nothing to show: no text and no call ("empty"), or a safety decline ("refuse") */
+    if (last.role === 'user' && /\b(empty|refuse)\b/i.test(said(last))) {
+      chunk({ role: 'assistant', content: '' }); chunk({}, /refuse/i.test(said(last)) ? 'content_filter' : 'stop');
+      send(res, { id, choices: [], usage: { prompt_tokens: 50, completion_tokens: 0 } }); res.write('data: [DONE]\n\n'); return res.end();
+    }
     /* parallel scenario: three read-only calls at once, each busy for ~400 ms */
     if (last.role === 'user' && /parallel/i.test(said(last)) && toolNames.includes('calculate')) {
       chunk({ role: 'assistant', content: '' });
@@ -115,8 +124,11 @@ http.createServer((req, res) => {
         chunk({}, 'stop'); send(res, { id, choices: [], usage: { prompt_tokens: 123, completion_tokens: 210 } }); res.write('data: [DONE]\n\n'); res.end();
       })();
       return;
+    } else if (last.role === 'tool' && /silent/i.test(said([...msgs].reverse().find(m => m.role === 'user') || {}))) {
+      chunk({}, 'stop');   // "silent": the tool work is done and the model says nothing more
     } else if (last.role === 'tool') {
-      const text = `Tool **${last.tool_call_id}** returned:\n\n\`\`\`json\n${last.content}\n\`\`\`\n\nDone.`;
+      const body = Array.isArray(last.content) ? last.content.map(p => p.text || '').join('') : last.content;   // a cache-marked result arrives as a list of parts
+      const text = `Tool **${last.tool_call_id}** returned:\n\n\`\`\`json\n${body}\n\`\`\`\n\nDone.`;
       for (const w of text.split(/(?<= )/)) chunk({ content: w });
       chunk({}, 'stop');
     } else {
