@@ -744,7 +744,7 @@ H.tools = (() => {
     parameters: obj({ question: str('Question to ask'), choices: { type: 'array', items: { type: 'string' }, description: 'Optional list of choices' } }, ['question']),
     run: ({ question, choices }, ctx) => {
       if (!ctx?.toolMsg || ctx.subagent) return Promise.resolve({ answer: null, cancelled: true, note: 'ask_user is not available inside a sub-agent. Finish with your best assumption and state the open question in your final answer so the main assistant can ask the user.' });
-      return H.agent.askUser(ctx.chatId, ctx.toolMsg, question, choices, ctx.signal, ctx.images);
+      return H.agent.askUser(ctx.chatId, ctx.toolMsg, question, choices, ctx.signal, ctx.images, ctx.replies);
     },
   });
   def({

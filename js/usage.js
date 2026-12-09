@@ -18,6 +18,10 @@ H.usage = (() => {
   /* pricing: manual override > LiteLLM model info */
   /* cached prompt tokens as reported by the API (OpenAI: prompt_tokens_details.cached_tokens; Anthropic via LiteLLM: cache_read_input_tokens) */
   const cachedOf = (u) => (u?.prompt_tokens_details?.cached_tokens ?? u?.cache_read_input_tokens ?? 0) || 0;
+  /* prompt tokens written to the cache (Anthropic via LiteLLM: cache_creation_input_tokens). Counted on their own so
+     the usage page shows every billing class; they are not priced separately yet, because whether LiteLLM's
+     prompt_tokens already includes them has not been checked against a real response. */
+  const cacheWriteOf = (u) => (u?.cache_creation_input_tokens ?? 0) || 0;
   function priceFor(model) {
     const s = H.settings.get();
     const man = s.pricing?.[model];
@@ -57,8 +61,8 @@ H.usage = (() => {
   async function record(model, u) {
     if (!u) return;
     const t = await loadTotal();
-    const c = costOfUsage(model, u) || 0; const cached = cachedOf(u);
-    const add = (o) => { o.prompt += u.prompt_tokens || 0; o.completion += u.completion_tokens || 0; o.cached = (o.cached || 0) + cached; o.cost += c; o.requests += 1; };
+    const c = costOfUsage(model, u) || 0; const cached = cachedOf(u); const written = cacheWriteOf(u);
+    const add = (o) => { o.prompt += u.prompt_tokens || 0; o.completion += u.completion_tokens || 0; o.cached = (o.cached || 0) + cached; o.cacheWrite = (o.cacheWrite || 0) + written; o.cost += c; o.requests += 1; };
     add(t);
     add(t.byModel[model] ||= { prompt: 0, completion: 0, cost: 0, requests: 0 });
     const day = new Date().toISOString().slice(0, 10);
@@ -172,5 +176,5 @@ H.usage = (() => {
     return out;
   }
 
-  return { priceFor, cost, costOfUsage, costOfChatUsage, cachedOf, cachesPrompts, chatCost, chatTokens, fmtCost, fmtTok, record, contextEstimate, contextBreakdown, refreshModelInfo, loadTotal, aggregateChats, resetTotal: async () => { loading = null; total = { prompt: 0, completion: 0, cost: 0, requests: 0, byModel: {}, byDay: {} }; await H.db.kvSet(TOTAL_KEY, total); H.bus.emit('usage-total', total); } };
+  return { priceFor, cost, costOfUsage, costOfChatUsage, cachedOf, cacheWriteOf, cachesPrompts, chatCost, chatTokens, fmtCost, fmtTok, record, contextEstimate, contextBreakdown, refreshModelInfo, loadTotal, aggregateChats, resetTotal: async () => { loading = null; total = { prompt: 0, completion: 0, cost: 0, requests: 0, byModel: {}, byDay: {} }; await H.db.kvSet(TOTAL_KEY, total); H.bus.emit('usage-total', total); } };
 })();
