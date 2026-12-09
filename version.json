@@ -1,6 +1,6 @@
 {
-  "version": "1.33.1",
-  "date": "2026-11-04",
+  "version": "1.33.2",
+  "date": "2026-12-09",
   "url": "https://github.com/Mimo01/web-harness/archive/refs/heads/main.zip",
-  "notes": "Long user messages stay inside their bubble instead of overflowing. The Jira plugin creates and updates issues with custom fields, lists the fields an issue type requires, and links issues; already-installed plugins pick up new built-in tools."
+  "notes": "Long tool runs on Claude models cost less: each step reads the work so far from the prompt cache. Your answers to the model's questions reach it as your own message. Empty or declined replies show an error with Retry instead of a blank bubble, and sub-agents say when they ran out of steps."
 }
